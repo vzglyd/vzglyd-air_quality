@@ -141,8 +141,8 @@ impl PreviewConfig {
             .parent()
             .map(Path::to_path_buf)
             .context("repo root must have a workspace parent")?;
-        let runtime_source_web_root = workspace_root.join("vzglyd-web");
-        let runtime_source_kernel_root = workspace_root.join("vzglyd-kernel");
+        let runtime_source_web_root = workspace_root.join("VRX-64-web");
+        let runtime_source_kernel_root = workspace_root.join("VRX-64-kernel");
         let runtime_build_root = std::env::temp_dir().join("lume-air-quality-preview");
 
         for required in [
@@ -194,7 +194,7 @@ impl PreviewConfig {
     }
 
     fn runtime_web_preview_dir(&self) -> PathBuf {
-        self.runtime_live_root().join("vzglyd-web").join("web-preview")
+        self.runtime_live_root().join("VRX-64-web").join("web-preview")
     }
 
     fn runtime_pkg_dir(&self) -> PathBuf {
@@ -362,8 +362,8 @@ fn ensure_runtime_preview(config: &PreviewConfig) -> Result<()> {
     fs::create_dir_all(&staging_root)
         .with_context(|| format!("failed to create staging dir '{}'", staging_root.display()))?;
 
-    let copied_web_root = staging_root.join("vzglyd-web");
-    let copied_kernel_root = staging_root.join("vzglyd-kernel");
+    let copied_web_root = staging_root.join("VRX-64-web");
+    let copied_kernel_root = staging_root.join("VRX-64-kernel");
     copy_tree(&config.runtime_source_web_root, &copied_web_root)?;
     copy_tree(&config.runtime_source_kernel_root, &copied_kernel_root)?;
 
@@ -645,7 +645,7 @@ fn collect_about(config: &PreviewConfig, started_at_utc: &str) -> Result<AboutRe
         build_freshness_check(
             config,
             "Web Runtime Package",
-            "../vzglyd-web/src/**/*, ../vzglyd-web/web-preview/js/**/*, and ../vzglyd-kernel/src/**/*",
+            "../VRX-64-web/src/**/*, ../VRX-64-web/web-preview/js/**/*, and ../VRX-64-kernel/src/**/*",
             &runtime_dependency_files(config)?,
             &runtime_output_paths(config),
         )?,
@@ -912,10 +912,10 @@ fn display_path(config: &PreviewConfig, path: &Path) -> String {
         return rel.display().to_string();
     }
     if let Ok(rel) = path.strip_prefix(&config.runtime_source_web_root) {
-        return format!("../vzglyd-web/{}", rel.display());
+        return format!("../VRX-64-web/{}", rel.display());
     }
     if let Ok(rel) = path.strip_prefix(&config.runtime_source_kernel_root) {
-        return format!("../vzglyd-kernel/{}", rel.display());
+        return format!("../VRX-64-kernel/{}", rel.display());
     }
     if let Ok(rel) = path.strip_prefix(config.runtime_live_root()) {
         return format!("$RUNTIME/{}", rel.display());

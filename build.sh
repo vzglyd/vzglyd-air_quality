@@ -24,4 +24,4 @@ zip -X -0 -r air_quality.vzglyd manifest.json slide.wasm sidecar.wasm assets/
 VZGLYD_SIZE=$(wc -c < air_quality.vzglyd)
 echo "Done: air_quality.vzglyd (${VZGLYD_SIZE} bytes)"
 echo "Run with:"
-echo "  cargo run --manifest-path ../vzglyd-native/Cargo.toml -- --scene ../lume-air_quality"
+echo "  cargo run --manifest-path ../VRX-64-native/Cargo.toml -- --scene ../lume-air_quality"
