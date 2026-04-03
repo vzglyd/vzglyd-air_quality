@@ -1,0 +1,50 @@
+{
+  "name": "Air Quality",
+  "version": "1.0.0",
+  "author": "LUME",
+  "description": "Air quality and pollen screen slide compiled from Rust to wasm32-wasip1",
+  "abi_version": 1,
+  "scene_space": "screen_2d",
+  "params": {
+    "fields": [
+      {
+        "key": "location",
+        "type": "string",
+        "label": "Location label",
+        "help": "Display name shown in the slide header.",
+        "default": "Kyneton, VIC"
+      },
+      {
+        "key": "latitude",
+        "type": "number",
+        "label": "Latitude",
+        "help": "Latitude used for the Open-Meteo air-quality request.",
+        "default": -37.2452
+      },
+      {
+        "key": "longitude",
+        "type": "number",
+        "label": "Longitude",
+        "help": "Longitude used for the Open-Meteo air-quality request.",
+        "default": 144.4614
+      },
+      {
+        "key": "timezone",
+        "type": "string",
+        "label": "Timezone",
+        "help": "IANA timezone passed through to Open-Meteo, for example Australia/Melbourne.",
+        "default": "Australia/Melbourne"
+      }
+    ]
+  },
+  "assets": {
+    "scenes": [
+      {
+        "path": "assets/world.glb",
+        "id": "air_quality_backdrop",
+        "label": "AirQualityBackdrop",
+        "compile_profile": "default_world"
+      }
+    ]
+  }
+}

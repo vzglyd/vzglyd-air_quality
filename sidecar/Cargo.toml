@@ -1,0 +1,13 @@
+[package]
+name = "air-quality-sidecar"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "air-quality-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+vzglyd-sidecar = { path = "../../lume-sidecar" }
+serde_json = "1"
+air_quality_slide = { path = ".." }
