@@ -2,7 +2,7 @@
 
 use serde::de::DeserializeOwned;
 
-pub const CHANNEL_BUF_BYTES: usize = 16 * 1024;
+pub const CHANNEL_BUF_BYTES: usize = 64 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "vzglyd_host")]

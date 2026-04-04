@@ -9,5 +9,4 @@ path = "src/main.rs"
 
 [dependencies]
 vzglyd_sidecar = { package = "VRX-64-sidecar", path = "../../lume-sidecar" }
-serde_json = "1"
 air_quality_slide = { path = ".." }

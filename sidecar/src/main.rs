@@ -102,11 +102,11 @@ fn fetch_live_payload(now_secs: u64) -> Result<Vec<u8>, Error> {
         air_quality_slide::parse_response(&body, now_secs).map_err(Error::Io)?
     };
     let bytes = {
-        let _encode_trace = trace_scope("payload_encode");
-        serde_json::to_vec(&payload).map_err(|error| Error::Io(error.to_string()))?
+        let _encode_trace = trace_scope("overlay_encode");
+        air_quality_slide::serialize_payload_overlay(&payload)
     };
     trace.set_status("ok");
-    trace.add_attr("payload_bytes", bytes.len().to_string());
+    trace.add_attr("overlay_bytes", bytes.len().to_string());
     Ok(bytes)
 }
 

@@ -94,23 +94,20 @@ fn serialize_runtime_overlay(payload: Option<&AirQualityPayload>) -> Vec<u8> {
     text_slide::serialize_overlay(&build_overlay(payload))
 }
 
+pub fn serialize_payload_overlay(payload: &AirQualityPayload) -> Vec<u8> {
+    text_slide::serialize_overlay(&build_overlay(Some(payload)))
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
-fn apply_payload_update(
-    current: &mut Option<AirQualityPayload>,
-    overlay_bytes: &mut Vec<u8>,
-    payload: AirQualityPayload,
-) -> bool {
-    let mut trace = trace_scope("apply_payload_update");
-    if current.as_ref() == Some(&payload) {
+fn apply_overlay_update(overlay_bytes: &mut Vec<u8>, next_overlay: &[u8]) -> bool {
+    let mut trace = trace_scope("apply_overlay_update");
+    if overlay_bytes.as_slice() == next_overlay {
         trace.set_status("unchanged");
         return false;
     }
 
-    *current = Some(payload);
-    {
-        let _serialize_trace = trace_scope("overlay_serialize");
-        *overlay_bytes = serialize_runtime_overlay(current.as_ref());
-    }
+    overlay_bytes.clear();
+    overlay_bytes.extend_from_slice(next_overlay);
     trace.set_status("updated");
     true
 }
@@ -312,13 +309,6 @@ pub extern "C" fn vzglyd_abi_version() -> u32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn now_unix_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-#[cfg(target_arch = "wasm32")]
 fn slide_configure(len: i32) -> i32 {
     let len = len.max(0) as usize;
     let bytes = unsafe { &VZGLYD_PARAMS_BUF[..len] };
@@ -338,25 +328,20 @@ fn slide_init() -> i32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-const SLIDE_POLL_INTERVAL_SECS: u64 = 60;
-
-#[cfg(target_arch = "wasm32")]
 fn slide_update(_dt: f32) -> i32 {
     let mut state = runtime_state::state();
-    let now_secs = now_unix_secs();
-    if now_secs.saturating_sub(state.last_poll_secs) < SLIDE_POLL_INTERVAL_SECS {
-        return 0;
-    }
-    let payload = {
+    let overlay_len = {
         let mut poll_trace = trace_scope("channel_poll");
-        poll_trace.add_attr("interval_secs", SLIDE_POLL_INTERVAL_SECS.to_string().as_str());
-        let payload = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf);
-        poll_trace.set_status(if payload.is_some() { "data" } else { "empty" });
-        payload
+        let len = channel_runtime::poll_bytes(&mut state.response_buf);
+        poll_trace.set_status(if len.is_some() { "data" } else { "empty" });
+        len
     };
-    state.last_poll_secs = now_secs;
-    if let Some(payload) = payload {
-        let changed = state.apply_payload(payload);
+    if let Some(overlay_len) = overlay_len {
+        let runtime_state::RuntimeState {
+            overlay_bytes,
+            response_buf,
+        } = &mut *state;
+        let changed = apply_overlay_update(overlay_bytes, &response_buf[..overlay_len]);
         if changed {
             return 1;
         }
@@ -375,25 +360,18 @@ vzglyd_slide::export_traced_entrypoints! {
 mod runtime_state {
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
-    use super::{
-        AirQualityPayload, apply_payload_update, channel_runtime, serialize_runtime_overlay,
-        trace_scope,
-    };
+    use super::{channel_runtime, serialize_runtime_overlay, trace_scope};
 
     pub struct RuntimeState {
-        pub payload: Option<AirQualityPayload>,
         pub overlay_bytes: Vec<u8>,
         pub response_buf: Vec<u8>,
-        pub last_poll_secs: u64,
     }
 
     impl RuntimeState {
         fn new() -> Self {
             let mut state = Self {
-                payload: None,
                 overlay_bytes: Vec::new(),
                 response_buf: vec![0u8; channel_runtime::CHANNEL_BUF_BYTES],
-                last_poll_secs: 0,
             };
             state.refresh();
             state
@@ -401,11 +379,11 @@ mod runtime_state {
 
         pub fn refresh(&mut self) {
             let _trace = trace_scope("overlay_rebuild");
-            self.overlay_bytes = serialize_runtime_overlay(self.payload.as_ref());
-        }
-
-        pub fn apply_payload(&mut self, payload: AirQualityPayload) -> bool {
-            apply_payload_update(&mut self.payload, &mut self.overlay_bytes, payload)
+            self.overlay_bytes = serialize_runtime_overlay(None);
+            if self.overlay_bytes.capacity() < channel_runtime::CHANNEL_BUF_BYTES {
+                self.overlay_bytes
+                    .reserve(channel_runtime::CHANNEL_BUF_BYTES - self.overlay_bytes.capacity());
+            }
         }
     }
 
@@ -509,41 +487,36 @@ mod tests {
     #[test]
     fn identical_payload_does_not_trigger_overlay_rebuild() {
         let first_payload = sample_payload("14:20", "Moderate");
-        let mut payload = None;
         let mut overlay_bytes = serialize_runtime_overlay(None);
+        let first_overlay = serialize_payload_overlay(&first_payload);
 
-        assert!(apply_payload_update(
-            &mut payload,
-            &mut overlay_bytes,
-            first_payload.clone()
-        ));
+        assert!(apply_overlay_update(&mut overlay_bytes, &first_overlay));
 
         let initial_overlay = overlay_bytes.clone();
-        assert!(!apply_payload_update(
-            &mut payload,
+        let identical_overlay = serialize_payload_overlay(&first_payload);
+        assert!(!apply_overlay_update(
             &mut overlay_bytes,
-            first_payload
+            &identical_overlay
         ));
         assert_eq!(overlay_bytes, initial_overlay);
     }
 
     #[test]
     fn changed_payload_rebuilds_overlay() {
-        let mut payload = None;
         let mut overlay_bytes = serialize_runtime_overlay(None);
+        let first_overlay = serialize_payload_overlay(&sample_payload("14:20", "Moderate"));
 
-        assert!(apply_payload_update(
-            &mut payload,
-            &mut overlay_bytes,
-            sample_payload("14:20", "Moderate")
-        ));
+        assert!(apply_overlay_update(&mut overlay_bytes, &first_overlay));
 
         let initial_overlay = overlay_bytes.clone();
-        assert!(apply_payload_update(
-            &mut payload,
-            &mut overlay_bytes,
-            sample_payload("14:25", "High")
-        ));
+        let second_overlay = serialize_payload_overlay(&sample_payload("14:25", "High"));
+        assert!(apply_overlay_update(&mut overlay_bytes, &second_overlay));
         assert_ne!(overlay_bytes, initial_overlay);
+    }
+
+    #[test]
+    fn serialized_payload_overlay_fits_channel_buffer() {
+        let overlay_bytes = serialize_payload_overlay(&sample_payload("14:20", "Moderate"));
+        assert!(overlay_bytes.len() <= channel_runtime::CHANNEL_BUF_BYTES);
     }
 }
