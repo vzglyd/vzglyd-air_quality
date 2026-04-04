@@ -331,14 +331,23 @@ fn slide_init() -> i32 {
 }
 
 #[cfg(target_arch = "wasm32")]
+const SLIDE_POLL_INTERVAL_SECS: u64 = 60;
+
+#[cfg(target_arch = "wasm32")]
 fn slide_update(_dt: f32) -> i32 {
     let mut state = runtime_state::state();
+    let now_secs = now_unix_secs();
+    if now_secs.saturating_sub(state.last_poll_secs) < SLIDE_POLL_INTERVAL_SECS {
+        return 0;
+    }
     let payload = {
         let mut poll_trace = trace_scope("channel_poll");
+        poll_trace.add_attr("interval_secs", SLIDE_POLL_INTERVAL_SECS.to_string().as_str());
         let payload = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf);
         poll_trace.set_status(if payload.is_some() { "data" } else { "empty" });
         payload
     };
+    state.last_poll_secs = now_secs;
     if let Some(payload) = payload {
         let changed = state.apply_payload(payload);
         if changed {
@@ -368,6 +377,7 @@ mod runtime_state {
         pub payload: Option<AirQualityPayload>,
         pub overlay_bytes: Vec<u8>,
         pub response_buf: Vec<u8>,
+        pub last_poll_secs: u64,
     }
 
     impl RuntimeState {
@@ -376,6 +386,7 @@ mod runtime_state {
                 payload: None,
                 overlay_bytes: Vec::new(),
                 response_buf: vec![0u8; channel_runtime::CHANNEL_BUF_BYTES],
+                last_poll_secs: 0,
             };
             state.refresh();
             state

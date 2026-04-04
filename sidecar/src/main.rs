@@ -7,7 +7,7 @@ use vzglyd_sidecar::{
     Error, https_get_text, info_log, poll_loop, trace_scope, trace_scope_with_attrs,
 };
 
-const MIN_FETCH_INTERVAL_SECS: u64 = 5 * 60;
+const MIN_FETCH_INTERVAL_SECS: u64 = 15 * 60;
 
 thread_local! {
     static AIR_QUALITY_STATE: RefCell<AirQualityState> = RefCell::new(AirQualityState::new());
@@ -150,7 +150,14 @@ mod tests {
         state.note_attempt(100);
         state.store_payload(b"cached".to_vec());
 
-        assert_eq!(state.cached_payload_if_fresh(400), None);
+        assert_eq!(
+            state.cached_payload_if_fresh(100 + MIN_FETCH_INTERVAL_SECS - 1),
+            Some(b"cached".to_vec())
+        );
+        assert_eq!(
+            state.cached_payload_if_fresh(100 + MIN_FETCH_INTERVAL_SECS),
+            None
+        );
     }
 
     #[test]
