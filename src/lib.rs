@@ -312,6 +312,13 @@ pub extern "C" fn vzglyd_abi_version() -> u32 {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+#[cfg(target_arch = "wasm32")]
 fn slide_configure(len: i32) -> i32 {
     let len = len.max(0) as usize;
     let bytes = unsafe { &VZGLYD_PARAMS_BUF[..len] };
