@@ -119,9 +119,12 @@ fn now_unix_secs() -> u64 {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn main() {
+fn sidecar_main() {
     poll_loop((MIN_FETCH_INTERVAL_SECS as u32).max(1), fetch);
 }
+
+#[cfg(target_arch = "wasm32")]
+vzglyd_sidecar::export_traced_main!("air_quality_sidecar", sidecar_main);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {

@@ -64,4 +64,9 @@ The slide and sidecar already emit trace scopes around:
 - payload apply / overlay serialize
 - live fetch / parse / encode
 
+This repo is also the reference example for the automatic wrapper path:
+
+- `vzglyd_slide::export_traced_entrypoints!` for the slide ABI
+- `vzglyd_sidecar::export_traced_main!` for the sidecar
+
 The host runtimes add the boundary traces around wasm calls, channel transfer, uploads, and render work.

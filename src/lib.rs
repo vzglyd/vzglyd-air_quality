@@ -10,8 +10,6 @@ use text_slide::{Palette, TextAlign, TextBlock, Vertex};
 use vzglyd_slide::params_buf;
 #[cfg(any(target_arch = "wasm32", test))]
 use vzglyd_slide::trace_scope;
-#[cfg(target_arch = "wasm32")]
-use vzglyd_slide::trace_scope_with_attrs;
 use vzglyd_slide::{RuntimeOverlay, SlideSpec};
 
 pub use config::{apply_params_json, build_request_path};
@@ -314,42 +312,27 @@ pub extern "C" fn vzglyd_abi_version() -> u32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub extern "C" fn vzglyd_configure(len: i32) -> i32 {
+fn slide_configure(len: i32) -> i32 {
     let len = len.max(0) as usize;
-    let len_str = len.to_string();
-    let mut trace = trace_scope_with_attrs("vzglyd_configure", &[("bytes", len_str.as_str())]);
     let bytes = unsafe { &VZGLYD_PARAMS_BUF[..len] };
     match apply_params_json(bytes) {
-        Ok(()) => {
-            trace.set_status("ok");
-            0
-        }
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("air_quality_slide configure failed: {error}");
-            trace.set_status("error");
-            trace.add_attr("error", error.clone());
             -1
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub extern "C" fn vzglyd_init() -> i32 {
-    let mut trace = trace_scope("vzglyd_init");
+fn slide_init() -> i32 {
     runtime_state::state().refresh();
-    trace.set_status("ok");
     0
 }
 
 #[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub extern "C" fn vzglyd_update(dt: f32) -> i32 {
-    let dt_ms = format!("{:.3}", dt * 1000.0);
-    let mut trace = trace_scope_with_attrs("vzglyd_update", &[("dt_ms", dt_ms.as_str())]);
+fn slide_update(_dt: f32) -> i32 {
     let mut state = runtime_state::state();
-    let mut trace_status = "idle";
     let payload = {
         let mut poll_trace = trace_scope("channel_poll");
         let payload = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf);
@@ -358,15 +341,18 @@ pub extern "C" fn vzglyd_update(dt: f32) -> i32 {
     };
     if let Some(payload) = payload {
         let changed = state.apply_payload(payload);
-        trace.add_attr("payload_changed", changed.to_string());
-        trace_status = if changed { "changed" } else { "unchanged" };
-        trace.set_status(trace_status);
         if changed {
             return 1;
         }
     }
-    trace.set_status(trace_status);
     0
+}
+
+#[cfg(target_arch = "wasm32")]
+vzglyd_slide::export_traced_entrypoints! {
+    configure = slide_configure,
+    init = slide_init,
+    update = slide_update,
 }
 
 #[cfg(target_arch = "wasm32")]
