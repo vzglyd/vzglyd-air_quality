@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use text_slide::{Palette, TextAlign, TextBlock, Vertex};
 #[cfg(target_arch = "wasm32")]
 use vzglyd_slide::params_buf;
+#[cfg(any(target_arch = "wasm32", test))]
+use vzglyd_slide::trace_scope;
+#[cfg(target_arch = "wasm32")]
+use vzglyd_slide::trace_scope_with_attrs;
 use vzglyd_slide::{RuntimeOverlay, SlideSpec};
 
 pub use config::{apply_params_json, build_request_path};
@@ -98,12 +102,18 @@ fn apply_payload_update(
     overlay_bytes: &mut Vec<u8>,
     payload: AirQualityPayload,
 ) -> bool {
+    let mut trace = trace_scope("apply_payload_update");
     if current.as_ref() == Some(&payload) {
+        trace.set_status("unchanged");
         return false;
     }
 
     *current = Some(payload);
-    *overlay_bytes = serialize_runtime_overlay(current.as_ref());
+    {
+        let _serialize_trace = trace_scope("overlay_serialize");
+        *overlay_bytes = serialize_runtime_overlay(current.as_ref());
+    }
+    trace.set_status("updated");
     true
 }
 
@@ -307,11 +317,18 @@ pub extern "C" fn vzglyd_abi_version() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn vzglyd_configure(len: i32) -> i32 {
     let len = len.max(0) as usize;
+    let len_str = len.to_string();
+    let mut trace = trace_scope_with_attrs("vzglyd_configure", &[("bytes", len_str.as_str())]);
     let bytes = unsafe { &VZGLYD_PARAMS_BUF[..len] };
     match apply_params_json(bytes) {
-        Ok(()) => 0,
+        Ok(()) => {
+            trace.set_status("ok");
+            0
+        }
         Err(error) => {
             eprintln!("air_quality_slide configure failed: {error}");
+            trace.set_status("error");
+            trace.add_attr("error", error.clone());
             -1
         }
     }
@@ -320,20 +337,35 @@ pub extern "C" fn vzglyd_configure(len: i32) -> i32 {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn vzglyd_init() -> i32 {
+    let mut trace = trace_scope("vzglyd_init");
     runtime_state::state().refresh();
+    trace.set_status("ok");
     0
 }
 
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
-pub extern "C" fn vzglyd_update(_dt: f32) -> i32 {
+pub extern "C" fn vzglyd_update(dt: f32) -> i32 {
+    let dt_ms = format!("{:.3}", dt * 1000.0);
+    let mut trace = trace_scope_with_attrs("vzglyd_update", &[("dt_ms", dt_ms.as_str())]);
     let mut state = runtime_state::state();
-    if let Some(payload) = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf)
-    {
-        if state.apply_payload(payload) {
+    let mut trace_status = "idle";
+    let payload = {
+        let mut poll_trace = trace_scope("channel_poll");
+        let payload = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf);
+        poll_trace.set_status(if payload.is_some() { "data" } else { "empty" });
+        payload
+    };
+    if let Some(payload) = payload {
+        let changed = state.apply_payload(payload);
+        trace.add_attr("payload_changed", changed.to_string());
+        trace_status = if changed { "changed" } else { "unchanged" };
+        trace.set_status(trace_status);
+        if changed {
             return 1;
         }
     }
+    trace.set_status(trace_status);
     0
 }
 
@@ -343,6 +375,7 @@ mod runtime_state {
 
     use super::{
         AirQualityPayload, apply_payload_update, channel_runtime, serialize_runtime_overlay,
+        trace_scope,
     };
 
     pub struct RuntimeState {
@@ -363,6 +396,7 @@ mod runtime_state {
         }
 
         pub fn refresh(&mut self) {
+            let _trace = trace_scope("overlay_rebuild");
             self.overlay_bytes = serialize_runtime_overlay(self.payload.as_ref());
         }
 

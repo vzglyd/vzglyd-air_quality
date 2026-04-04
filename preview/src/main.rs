@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
 use axum::routing::{get, post};
@@ -30,7 +30,10 @@ async fn main() -> Result<()> {
 
     perform_full_build(&config)?;
     if args.build_only {
-        let about = collect_about(&config, &Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true))?;
+        let about = collect_about(
+            &config,
+            &Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        )?;
         println!(
             "Built preview assets. Bundle: {}",
             config.bundle_path().display()
@@ -51,16 +54,17 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/", get(|| async { Redirect::temporary("/preview/") }))
+        .route("/preview/", get(preview_redirect))
+        .route("/preview/repo/playlist.json", get(preview_playlist))
         .route("/api/about", get(api_about))
         .route("/api/rebuild", post(api_rebuild))
         .route_service(
             "/bundle/air_quality.vzglyd",
             ServeFile::new(config.bundle_path()),
         )
-        .nest_service(
-            "/preview",
-            ServeDir::new(config.preview_web_dir())
-                .append_index_html_on_directories(true),
+        .route_service(
+            "/preview/repo/air_quality.vzglyd",
+            ServeFile::new(config.bundle_path()),
         )
         .nest_service(
             "/vendor/web-preview",
@@ -114,6 +118,28 @@ async fn api_rebuild(State(state): State<Arc<AppState>>) -> Result<Json<AboutRes
     Ok(Json(about))
 }
 
+async fn preview_redirect(raw_query: RawQuery) -> Redirect {
+    let mut query = raw_query.0.unwrap_or_default();
+    if query.is_empty() {
+        query.push_str("repo=/preview/repo/");
+    } else if !query.split('&').any(|pair| pair.starts_with("repo=")) {
+        query.push_str("&repo=/preview/repo/");
+    }
+    Redirect::temporary(&format!("/vendor/web-preview/view.html?{query}"))
+}
+
+async fn preview_playlist() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "version": 1,
+        "slides": [
+            {
+                "path": "air_quality.vzglyd",
+                "enabled": true,
+            }
+        ]
+    }))
+}
+
 #[derive(Clone)]
 struct AppState {
     config: PreviewConfig,
@@ -124,9 +150,9 @@ struct AppState {
 #[derive(Clone)]
 struct PreviewConfig {
     repo_root: PathBuf,
-    preview_crate_root: PathBuf,
     runtime_source_web_root: PathBuf,
     runtime_source_kernel_root: PathBuf,
+    runtime_source_slide_root: PathBuf,
     runtime_build_root: PathBuf,
 }
 
@@ -143,6 +169,7 @@ impl PreviewConfig {
             .context("repo root must have a workspace parent")?;
         let runtime_source_web_root = workspace_root.join("VRX-64-web");
         let runtime_source_kernel_root = workspace_root.join("VRX-64-kernel");
+        let runtime_source_slide_root = workspace_root.join("VRX-64-slide");
         let runtime_build_root = std::env::temp_dir().join("lume-air-quality-preview");
 
         for required in [
@@ -150,6 +177,7 @@ impl PreviewConfig {
             repo_root.join("sidecar/Cargo.toml"),
             runtime_source_web_root.join("Cargo.toml"),
             runtime_source_kernel_root.join("Cargo.toml"),
+            runtime_source_slide_root.join("Cargo.toml"),
         ] {
             if !required.is_file() {
                 bail!("required path is missing: {}", required.display());
@@ -158,15 +186,11 @@ impl PreviewConfig {
 
         Ok(Self {
             repo_root,
-            preview_crate_root,
             runtime_source_web_root,
             runtime_source_kernel_root,
+            runtime_source_slide_root,
             runtime_build_root,
         })
-    }
-
-    fn preview_web_dir(&self) -> PathBuf {
-        self.preview_crate_root.join("web")
     }
 
     fn bundle_path(&self) -> PathBuf {
@@ -194,7 +218,9 @@ impl PreviewConfig {
     }
 
     fn runtime_web_preview_dir(&self) -> PathBuf {
-        self.runtime_live_root().join("VRX-64-web").join("web-preview")
+        self.runtime_live_root()
+            .join("VRX-64-web")
+            .join("web-preview")
     }
 
     fn runtime_pkg_dir(&self) -> PathBuf {
@@ -232,7 +258,9 @@ impl Args {
                 }
                 "--build-only" => build_only = true,
                 "--help" | "-h" => {
-                    println!("Usage: cargo run -p air-quality-preview -- [--host 127.0.0.1] [--port 8765] [--build-only]");
+                    println!(
+                        "Usage: cargo run -p air-quality-preview -- [--host 127.0.0.1] [--port 8765] [--build-only]"
+                    );
                     std::process::exit(0);
                 }
                 other => bail!("unrecognized argument '{other}'"),
@@ -302,18 +330,8 @@ fn package_bundle(config: &PreviewConfig) -> Result<()> {
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
-    add_file_to_zip(
-        &mut zip,
-        &config.manifest_path(),
-        "manifest.json",
-        options,
-    )?;
-    add_file_to_zip(
-        &mut zip,
-        &config.slide_output_path(),
-        "slide.wasm",
-        options,
-    )?;
+    add_file_to_zip(&mut zip, &config.manifest_path(), "manifest.json", options)?;
+    add_file_to_zip(&mut zip, &config.slide_output_path(), "slide.wasm", options)?;
     add_file_to_zip(
         &mut zip,
         &config.sidecar_output_path(),
@@ -364,8 +382,10 @@ fn ensure_runtime_preview(config: &PreviewConfig) -> Result<()> {
 
     let copied_web_root = staging_root.join("VRX-64-web");
     let copied_kernel_root = staging_root.join("VRX-64-kernel");
+    let copied_slide_root = staging_root.join("VRX-64-slide");
     copy_tree(&config.runtime_source_web_root, &copied_web_root)?;
     copy_tree(&config.runtime_source_kernel_root, &copied_kernel_root)?;
+    copy_tree(&config.runtime_source_slide_root, &copied_slide_root)?;
 
     remove_dir_if_exists(&copied_web_root.join("web-preview/pkg"))?;
 
@@ -437,9 +457,8 @@ fn patch_wasm_bindgen_bridge_import(pkg_dir: &Path) -> Result<()> {
         }
 
         if changed {
-            fs::write(&path, patched).with_context(|| {
-                format!("failed to write patched bridge '{}'", path.display())
-            })?;
+            fs::write(&path, patched)
+                .with_context(|| format!("failed to write patched bridge '{}'", path.display()))?;
             return Ok(());
         }
     }
@@ -462,9 +481,8 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
             .context("copied path should stay inside source root")?;
         let target = destination.join(rel);
         if entry.file_type().is_dir() {
-            fs::create_dir_all(&target).with_context(|| {
-                format!("failed to create copied dir '{}'", target.display())
-            })?;
+            fs::create_dir_all(&target)
+                .with_context(|| format!("failed to create copied dir '{}'", target.display()))?;
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -507,9 +525,8 @@ fn should_skip_copy(source_root: &Path, candidate: &Path) -> bool {
 
 fn copy_file(source: &Path, destination: &Path) -> Result<()> {
     if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create destination dir '{}'", parent.display())
-        })?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create destination dir '{}'", parent.display()))?;
     }
     fs::copy(source, destination).with_context(|| {
         format!(
@@ -587,12 +604,18 @@ fn runtime_dependency_files(config: &PreviewConfig) -> Result<Vec<PathBuf>> {
         config.runtime_source_kernel_root.join("Cargo.toml"),
         config.runtime_source_kernel_root.join("Cargo.lock"),
         config.runtime_source_kernel_root.join("src"),
+        config.runtime_source_slide_root.join("Cargo.toml"),
+        config.runtime_source_slide_root.join("Cargo.lock"),
+        config.runtime_source_slide_root.join("src"),
     ])
 }
 
 fn runtime_output_paths(config: &PreviewConfig) -> Vec<PathBuf> {
     let pkg_dir = config.runtime_pkg_dir();
-    let mut paths = vec![pkg_dir.join("vzglyd_web.js"), pkg_dir.join("vzglyd_web_bg.wasm")];
+    let mut paths = vec![
+        pkg_dir.join("vzglyd_web.js"),
+        pkg_dir.join("vzglyd_web_bg.wasm"),
+    ];
     let bg_js = pkg_dir.join("vzglyd_web_bg.js");
     if bg_js.is_file() {
         paths.push(bg_js);
@@ -605,7 +628,8 @@ fn collect_about(config: &PreviewConfig, started_at_utc: &str) -> Result<AboutRe
     let slide_version = read_package_version(&config.repo_root.join("Cargo.toml"))?;
     let sidecar_version = read_package_version(&config.repo_root.join("sidecar/Cargo.toml"))?;
     let runtime_version = read_package_version(&config.runtime_source_web_root.join("Cargo.toml"))?;
-    let kernel_version = read_package_version(&config.runtime_source_kernel_root.join("Cargo.toml"))?;
+    let kernel_version =
+        read_package_version(&config.runtime_source_kernel_root.join("Cargo.toml"))?;
 
     let checks = vec![
         build_freshness_check(
@@ -652,50 +676,45 @@ fn collect_about(config: &PreviewConfig, started_at_utc: &str) -> Result<AboutRe
     ];
 
     let tracked_files = vec![
+        snapshot_file(config, "Manifest", config.manifest_path())?,
+        snapshot_file(config, "World Asset", config.assets_dir().join("world.glb"))?,
         snapshot_file(
             config,
-            "Manifest",
-            config.manifest_path(),
+            "Viewer HTML",
+            config.runtime_source_web_root.join("web-preview/view.html"),
         )?,
         snapshot_file(
             config,
-            "World Asset",
-            config.assets_dir().join("world.glb"),
-        )?,
-        snapshot_file(
-            config,
-            "Preview Index",
-            config.preview_web_dir().join("index.html"),
-        )?,
-        snapshot_file(
-            config,
-            "Preview App",
-            config.preview_web_dir().join("app.js"),
-        )?,
-        snapshot_file(
-            config,
-            "Preview Styles",
-            config.preview_web_dir().join("style.css"),
+            "Viewer Script",
+            config.runtime_source_web_root.join("web-preview/view.js"),
         )?,
         snapshot_file(
             config,
             "Engine Bridge",
-            config.runtime_source_web_root.join("web-preview/js/engine_bridge.js"),
+            config
+                .runtime_source_web_root
+                .join("web-preview/js/engine_bridge.js"),
         )?,
         snapshot_file(
             config,
             "Renderer Bridge",
-            config.runtime_source_web_root.join("web-preview/js/renderer.js"),
+            config
+                .runtime_source_web_root
+                .join("web-preview/js/renderer.js"),
         )?,
         snapshot_file(
             config,
             "Sidecar Worker",
-            config.runtime_source_web_root.join("web-preview/js/sidecar-worker.js"),
+            config
+                .runtime_source_web_root
+                .join("web-preview/js/sidecar-worker.js"),
         )?,
         snapshot_file(
             config,
             "WASM Host Bridge",
-            config.runtime_source_web_root.join("web-preview/js/wasm-host.js"),
+            config
+                .runtime_source_web_root
+                .join("web-preview/js/wasm-host.js"),
         )?,
     ]
     .into_iter()
@@ -708,7 +727,7 @@ fn collect_about(config: &PreviewConfig, started_at_utc: &str) -> Result<AboutRe
             version: env!("CARGO_PKG_VERSION").to_string(),
             started_at_utc: started_at_utc.to_string(),
             preview_url: "/preview/".to_string(),
-            bundle_url: "/bundle/air_quality.vzglyd".to_string(),
+            bundle_url: "/preview/repo/air_quality.vzglyd".to_string(),
         },
         generated_at_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         versions: vec![
@@ -752,7 +771,11 @@ fn build_freshness_check(
     let newest_dependency = newest_file(dependencies)?;
     let mut output_snapshots = Vec::new();
     for output in outputs {
-        output_snapshots.push(snapshot_file(config, output_file_label(output), output.clone())?);
+        output_snapshots.push(snapshot_file(
+            config,
+            output_file_label(output),
+            output.clone(),
+        )?);
     }
 
     let stale_output = if let Some((_, newest_dependency_time)) = newest_dependency.as_ref() {
@@ -811,9 +834,7 @@ fn build_freshness_check(
 }
 
 fn output_file_label(path: &Path) -> &str {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("output")
+    path.file_name().and_then(OsStr::to_str).unwrap_or("output")
 }
 
 fn collect_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -845,9 +866,9 @@ fn newest_file(paths: &[PathBuf]) -> Result<Option<(PathBuf, SystemTime)>> {
             Ok(metadata) => metadata,
             Err(_) => continue,
         };
-        let modified = metadata.modified().with_context(|| {
-            format!("failed to read modified time for '{}'", path.display())
-        })?;
+        let modified = metadata
+            .modified()
+            .with_context(|| format!("failed to read modified time for '{}'", path.display()))?;
         let should_replace = newest
             .as_ref()
             .is_none_or(|(_, current_time)| modified > *current_time);
@@ -858,7 +879,11 @@ fn newest_file(paths: &[PathBuf]) -> Result<Option<(PathBuf, SystemTime)>> {
     Ok(newest)
 }
 
-fn snapshot_file(config: &PreviewConfig, label: &str, path: PathBuf) -> Result<FileSnapshotInternal> {
+fn snapshot_file(
+    config: &PreviewConfig,
+    label: &str,
+    path: PathBuf,
+) -> Result<FileSnapshotInternal> {
     let display = display_path(config, &path);
     if !path.is_file() {
         return Ok(FileSnapshotInternal {
@@ -872,11 +897,11 @@ fn snapshot_file(config: &PreviewConfig, label: &str, path: PathBuf) -> Result<F
         });
     }
 
-    let metadata = fs::metadata(&path)
-        .with_context(|| format!("failed to stat '{}'", path.display()))?;
-    let modified = metadata.modified().with_context(|| {
-        format!("failed to read modified time for '{}'", path.display())
-    })?;
+    let metadata =
+        fs::metadata(&path).with_context(|| format!("failed to stat '{}'", path.display()))?;
+    let modified = metadata
+        .modified()
+        .with_context(|| format!("failed to read modified time for '{}'", path.display()))?;
     let sha256 = hash_file(&path)?;
 
     Ok(FileSnapshotInternal {
@@ -891,8 +916,8 @@ fn snapshot_file(config: &PreviewConfig, label: &str, path: PathBuf) -> Result<F
 }
 
 fn hash_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("failed to open '{}' for hashing", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("failed to open '{}' for hashing", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     loop {
@@ -1039,11 +1064,7 @@ struct ApiError(anyhow::Error);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            self.0.to_string(),
-        )
-            .into_response()
+        (StatusCode::INTERNAL_SERVER_ERROR, self.0.to_string()).into_response()
     }
 }
 

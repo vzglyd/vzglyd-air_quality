@@ -3,7 +3,9 @@ use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 use air_quality_slide::build_request_path;
 #[cfg(target_arch = "wasm32")]
-use vzglyd_sidecar::{Error, https_get_text, info_log, poll_loop};
+use vzglyd_sidecar::{
+    Error, https_get_text, info_log, poll_loop, trace_scope, trace_scope_with_attrs,
+};
 
 const MIN_FETCH_INTERVAL_SECS: u64 = 5 * 60;
 
@@ -49,9 +51,14 @@ impl AirQualityState {
 
 #[cfg(target_arch = "wasm32")]
 fn fetch() -> Result<Vec<u8>, Error> {
+    let mut trace = trace_scope("air_quality_fetch");
     let now_secs = now_unix_secs();
 
-    if let Some(payload) = AIR_QUALITY_STATE.with(|state| state.borrow().cached_payload_if_fresh(now_secs)) {
+    if let Some(payload) =
+        AIR_QUALITY_STATE.with(|state| state.borrow().cached_payload_if_fresh(now_secs))
+    {
+        trace.set_status("cache_hit");
+        trace.add_attr("bytes", payload.len().to_string());
         return Ok(payload);
     }
 
@@ -61,13 +68,20 @@ fn fetch() -> Result<Vec<u8>, Error> {
     match fetch_live_payload(now_secs) {
         Ok(payload) => {
             AIR_QUALITY_STATE.with(|state| state.borrow_mut().store_payload(payload.clone()));
+            trace.set_status("fresh");
+            trace.add_attr("bytes", payload.len().to_string());
             Ok(payload)
         }
         Err(error) => {
             if let Some(payload) = AIR_QUALITY_STATE.with(|state| state.borrow().cached_payload()) {
                 info_log("live air-quality fetch failed; serving cached payload");
+                trace.set_status("cached_fallback");
+                trace.add_attr("error", error.to_string());
+                trace.add_attr("bytes", payload.len().to_string());
                 return Ok(payload);
             }
+            trace.set_status("error");
+            trace.add_attr("error", error.to_string());
             Err(error)
         }
     }
@@ -76,9 +90,24 @@ fn fetch() -> Result<Vec<u8>, Error> {
 #[cfg(target_arch = "wasm32")]
 fn fetch_live_payload(now_secs: u64) -> Result<Vec<u8>, Error> {
     let request_path = build_request_path();
-    let body = https_get_text("air-quality-api.open-meteo.com", &request_path)?;
-    let payload = air_quality_slide::parse_response(&body, now_secs).map_err(Error::Io)?;
-    serde_json::to_vec(&payload).map_err(|error| Error::Io(error.to_string()))
+    let mut trace =
+        trace_scope_with_attrs("air_quality_fetch_live", &[("path", request_path.as_str())]);
+    let body = {
+        let _request_trace = trace_scope("https_get_text");
+        https_get_text("air-quality-api.open-meteo.com", &request_path)?
+    };
+    trace.add_attr("response_bytes", body.len().to_string());
+    let payload = {
+        let _parse_trace = trace_scope("parse_response");
+        air_quality_slide::parse_response(&body, now_secs).map_err(Error::Io)?
+    };
+    let bytes = {
+        let _encode_trace = trace_scope("payload_encode");
+        serde_json::to_vec(&payload).map_err(|error| Error::Io(error.to_string()))?
+    };
+    trace.set_status("ok");
+    trace.add_attr("payload_bytes", bytes.len().to_string());
+    Ok(bytes)
 }
 
 #[cfg(target_arch = "wasm32")]
