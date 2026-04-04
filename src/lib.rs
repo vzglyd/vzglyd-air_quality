@@ -6,9 +6,9 @@ mod text_slide;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use text_slide::{Palette, TextAlign, TextBlock, Vertex};
-use vzglyd_slide::{RuntimeOverlay, SlideSpec};
 #[cfg(target_arch = "wasm32")]
 use vzglyd_slide::params_buf;
+use vzglyd_slide::{RuntimeOverlay, SlideSpec};
 
 pub use config::{apply_params_json, build_request_path};
 
@@ -85,6 +85,26 @@ pub fn air_quality_slide_spec() -> SlideSpec<Vertex> {
 
 pub fn serialized_spec() -> &'static [u8] {
     &SPEC_BYTES
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn serialize_runtime_overlay(payload: Option<&AirQualityPayload>) -> Vec<u8> {
+    text_slide::serialize_overlay(&build_overlay(payload))
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn apply_payload_update(
+    current: &mut Option<AirQualityPayload>,
+    overlay_bytes: &mut Vec<u8>,
+    payload: AirQualityPayload,
+) -> bool {
+    if current.as_ref() == Some(&payload) {
+        return false;
+    }
+
+    *current = Some(payload);
+    *overlay_bytes = serialize_runtime_overlay(current.as_ref());
+    true
 }
 
 fn build_overlay(payload: Option<&AirQualityPayload>) -> RuntimeOverlay<Vertex> {
@@ -310,17 +330,20 @@ pub extern "C" fn vzglyd_update(_dt: f32) -> i32 {
     let mut state = runtime_state::state();
     if let Some(payload) = channel_runtime::poll_json::<AirQualityPayload>(&mut state.response_buf)
     {
-        state.payload = Some(payload);
+        if state.apply_payload(payload) {
+            return 1;
+        }
     }
-    state.refresh();
-    1
+    0
 }
 
 #[cfg(target_arch = "wasm32")]
 mod runtime_state {
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
-    use super::{AirQualityPayload, build_overlay, channel_runtime, text_slide};
+    use super::{
+        AirQualityPayload, apply_payload_update, channel_runtime, serialize_runtime_overlay,
+    };
 
     pub struct RuntimeState {
         pub payload: Option<AirQualityPayload>,
@@ -340,8 +363,11 @@ mod runtime_state {
         }
 
         pub fn refresh(&mut self) {
-            self.overlay_bytes =
-                text_slide::serialize_overlay(&build_overlay(self.payload.as_ref()));
+            self.overlay_bytes = serialize_runtime_overlay(self.payload.as_ref());
+        }
+
+        pub fn apply_payload(&mut self, payload: AirQualityPayload) -> bool {
+            apply_payload_update(&mut self.payload, &mut self.overlay_bytes, payload)
         }
     }
 
@@ -374,6 +400,21 @@ mod tests {
     use std::sync::Mutex;
 
     static TEST_MUTEX: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+    fn sample_payload(updated: &str, pollen_level: &str) -> AirQualityPayload {
+        AirQualityPayload {
+            location: "Kyneton, VIC".to_string(),
+            grass_pollen: "12.0 grains/m3".to_string(),
+            pollen_level: pollen_level.to_string(),
+            pollen_color: "yellow".to_string(),
+            aqi: "35".to_string(),
+            aqi_level: "Fair".to_string(),
+            aqi_color: "yellow".to_string(),
+            pm25: "8.2 ug/m3".to_string(),
+            pm10: "14.3 ug/m3".to_string(),
+            updated: updated.to_string(),
+        }
+    }
 
     #[test]
     fn spec_valid() {
@@ -420,11 +461,51 @@ mod tests {
         let _guard = TEST_MUTEX.lock().unwrap();
         config::reset_for_tests();
         apply_params_json(br#"{"location":"Daylesford, VIC"}"#).expect("configure location");
-        let body =
-            r#"{"current":{"time":"2026-04-03T14:20","grass_pollen":1.2,"european_aqi":18,"pm2_5":3.1,"pm10":4.4}}"#;
+        let body = r#"{"current":{"time":"2026-04-03T14:20","grass_pollen":1.2,"european_aqi":18,"pm2_5":3.1,"pm10":4.4}}"#;
 
         let payload = parse_response(body, 0).expect("parse air-quality response");
         assert_eq!(payload.location, "Daylesford, VIC");
         assert_eq!(payload.updated, "14:20");
+    }
+
+    #[test]
+    fn identical_payload_does_not_trigger_overlay_rebuild() {
+        let first_payload = sample_payload("14:20", "Moderate");
+        let mut payload = None;
+        let mut overlay_bytes = serialize_runtime_overlay(None);
+
+        assert!(apply_payload_update(
+            &mut payload,
+            &mut overlay_bytes,
+            first_payload.clone()
+        ));
+
+        let initial_overlay = overlay_bytes.clone();
+        assert!(!apply_payload_update(
+            &mut payload,
+            &mut overlay_bytes,
+            first_payload
+        ));
+        assert_eq!(overlay_bytes, initial_overlay);
+    }
+
+    #[test]
+    fn changed_payload_rebuilds_overlay() {
+        let mut payload = None;
+        let mut overlay_bytes = serialize_runtime_overlay(None);
+
+        assert!(apply_payload_update(
+            &mut payload,
+            &mut overlay_bytes,
+            sample_payload("14:20", "Moderate")
+        ));
+
+        let initial_overlay = overlay_bytes.clone();
+        assert!(apply_payload_update(
+            &mut payload,
+            &mut overlay_bytes,
+            sample_payload("14:25", "High")
+        ));
+        assert_ne!(overlay_bytes, initial_overlay);
     }
 }

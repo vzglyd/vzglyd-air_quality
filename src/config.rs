@@ -35,7 +35,8 @@ struct AirQualityParams {
     timezone: Option<String>,
 }
 
-static CONFIG: Lazy<Mutex<AirQualityConfig>> = Lazy::new(|| Mutex::new(AirQualityConfig::default()));
+static CONFIG: Lazy<Mutex<AirQualityConfig>> =
+    Lazy::new(|| Mutex::new(AirQualityConfig::default()));
 
 pub fn current_config() -> AirQualityConfig {
     CONFIG.lock().unwrap().clone()
@@ -108,7 +109,10 @@ fn validate_longitude(value: f32) -> Result<f32, String> {
 
 fn format_coordinate(value: f32) -> String {
     let formatted = format!("{value:.4}");
-    formatted.trim_end_matches('0').trim_end_matches('.').to_string()
+    formatted
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
 fn percent_encode_query_value(value: &str) -> String {
@@ -136,4 +140,3 @@ fn hex_digit(value: u8) -> char {
 pub fn reset_for_tests() {
     *CONFIG.lock().unwrap() = AirQualityConfig::default();
 }
-
