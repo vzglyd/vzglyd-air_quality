@@ -36,20 +36,25 @@ Open:
 http://127.0.0.1:8765/preview/
 ```
 
-Any trace query params on `/preview/` are preserved through the redirect, so the tracing entrypoint stays the same whether you open the canonical player directly or go through the slide preview helper.
-
 ## Tracing
 
-Use `VRX-64-tracing` to create a session and get the exact commands:
+### Native
 
 ```bash
-python3 /home/rodgerbenham/.openclaw/workspace/VRX-64-tracing/scripts/start_session.py \
-  --start-collector \
-  --label air-quality \
-  --scene /home/rodgerbenham/.openclaw/workspace/lume-air_quality/air_quality.vzglyd \
-  --player-url http://127.0.0.1:8765/preview/ \
-  --repo-url http://127.0.0.1:8765/preview/repo/
+cargo run --manifest-path /home/rodgerbenham/.openclaw/workspace/VRX-64-native/Cargo.toml -- \
+  --trace \
+  --scene /home/rodgerbenham/.openclaw/workspace/lume-air_quality/air_quality.vzglyd
 ```
+
+### Web
+
+1. Run the local preview server shown above.
+2. Open `http://127.0.0.1:8765/preview/`.
+3. Click `Start Trace`.
+4. Reproduce the issue.
+5. Click `Stop & Download`.
+
+Both hosts produce direct `*.perfetto.json` artifacts that open in Perfetto.
 
 The slide and sidecar already emit trace scopes around:
 
